@@ -71,8 +71,6 @@ button {
 }
 
 
-/* ---------- HEADER ---------- */
-
 .site-header {
   display: flex;
   justify-content: space-between;
@@ -105,8 +103,6 @@ button {
 }
 
 
-/* ---------- SHARED TYPOGRAPHY ---------- */
-
 .eyebrow {
   font-family: "im-fell-double-pica", serif;
   font-size: 11px;
@@ -136,7 +132,7 @@ h1 em {
 }
 
 
-/* ---------- HOMEPAGE ---------- */
+/*HOMEPAGE*/
 
 .home-layout {
   display: grid;
@@ -186,8 +182,6 @@ h1 em {
   color: var(--muted);
 }
 
-
-/* ---------- BLINKING BLANK ---------- */
 
 .blank {
   position: relative;
@@ -246,8 +240,6 @@ h1 em {
 }
 
 
-/* ---------- POEM OPENING ---------- */
-
 .poem-opening {
   display: flex;
   flex-direction: column;
@@ -275,8 +267,6 @@ h1 em {
   text-decoration: underline;
 }
 
-
-/* ---------- IMAGE AND RESPONSE ---------- */
 
 .poem-section {
   display: grid;
@@ -397,7 +387,7 @@ figcaption {
 }
 
 
-/* ---------- ABOUT PAGE ---------- */
+/*ABOUT PAGE*/
 
 .about-page {
   max-width: 900px;
@@ -455,7 +445,7 @@ figcaption {
 }
 
 
-/* ---------- FOOTER ---------- */
+/*FOOTER*/
 
 .site-footer {
   display: flex;
@@ -471,8 +461,6 @@ figcaption {
   color: var(--muted);
 }
 
-
-/* ---------- TABLETS AND PHONES ---------- */
 
 @media (max-width: 750px) {
   .site-header {
@@ -547,7 +535,6 @@ figcaption {
 }
 
 
-/* ---------- REDUCED MOTION ---------- */
 
 @media (prefers-reduced-motion: reduce) {
   html {
