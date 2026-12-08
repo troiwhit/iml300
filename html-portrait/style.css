@@ -302,7 +302,7 @@ a[aria-disabled="true"] {
   cursor: default;
 }
 
-/* ---------- PROJECT CARDS ---------- */
+/* PROJECTS */
 
 .project-card {
   display: grid;
@@ -349,7 +349,7 @@ a[aria-disabled="true"] {
   margin-bottom: 12px;
 }
 
-/* ---------- P5.JS EXERCISES ---------- */
+/* P5.JS EXERCISES */
 
 .exercise-grid {
   display: grid;
@@ -384,7 +384,7 @@ a[aria-disabled="true"] {
   background: var(--preview);
 }
 
-/* ---------- VIBE CODING EXPERIMENTS ---------- */
+/* VIBE CODING */
 
 .experiment-grid {
   display: grid;
@@ -426,7 +426,7 @@ a[aria-disabled="true"] {
   padding: 28px;
 }
 
-/* ---------- FOOTER ---------- */
+/*FOOTER*/
 
 .site-footer {
   padding: 35px 30px;
