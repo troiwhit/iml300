@@ -1,0 +1,312 @@
+<meta charset="utf-8">
+<title>Chain Synth</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+/* Layout: full-bleed visual, one docked code panel at the bottom left. Single dark look. */
+:root{color-scheme:dark;--bg:#07080c;--panel:rgba(12,14,22,.86);--line:#2b3044;--ink:#e9ecf5;--dim:#959cb5;--ok:#6fe3c1;--bad:#ff8a7a;--mono:"IBM Plex Mono",ui-monospace,Menlo,monospace}
+html,body{height:100%}
+body{background:var(--bg);color:var(--ink);font:13px/1.5 var(--mono);overflow:hidden}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
+#panel{position:fixed;left:calc(16px + env(safe-area-inset-left,0px));bottom:calc(16px + env(safe-area-inset-bottom,0px));width:min(560px,calc(100% - 32px - env(safe-area-inset-left,0px) - env(safe-area-inset-right,0px)));background:var(--panel);border:1px solid var(--line);border-radius:6px;display:flex;flex-direction:column}
+#code{box-sizing:border-box;width:100%;height:190px;max-height:45vh;resize:vertical;background:transparent;color:var(--ink);border:0;border-bottom:1px solid var(--line);padding:12px;font:14px/1.55 var(--mono);white-space:pre;tab-size:2}
+#status{padding:8px 12px;color:var(--ok);white-space:pre-wrap;overflow-wrap:anywhere}
+#status.bad{color:var(--bad)}
+#status.dirty{color:var(--dim)}
+.bar{display:flex;flex-wrap:wrap;gap:8px;padding:0 12px 10px}
+button,select{font:12px var(--mono);color:var(--ink);background:#171a28;border:1px solid var(--line);border-radius:4px;padding:5px 10px;cursor:pointer}
+:focus-visible{outline:2px solid var(--ok);outline-offset:-1px}
+details{border-top:1px solid var(--line);padding:6px 12px;color:var(--dim);max-height:25vh;overflow:auto}
+summary{cursor:pointer}
+details p{margin:6px 0}
+b{color:var(--ink);font-weight:500}
+#show{position:fixed;right:calc(16px + env(safe-area-inset-right,0px));bottom:calc(16px + env(safe-area-inset-bottom,0px))}
+</style>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&display=swap">
+
+<canvas id="gl"></canvas>
+<div id="panel">
+  <textarea id="code" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Sketch code"></textarea>
+  <div id="status" role="status"></div>
+  <div class="bar">
+    <button id="run">Run (Shift+Enter)</button>
+    <select id="examples" aria-label="Load an example"><option value="">Examples</option></select>
+    <button id="pause">Pause</button>
+    <button id="hide">Hide code (Esc)</button>
+  </div>
+  <details>
+    <summary>Function reference</summary>
+    <p><b>Sources</b> osc(freq, sync, colorShift) noise(scale, speed) voronoi(scale, speed, edge) shape(sides, radius, smooth) gradient(speed) solid(r, g, b, a) src(o0)</p>
+    <p><b>Geometry</b> rotate(angle, speed) scale(amount) kaleid(sides) repeat(x, y) pixelate(x, y) scrollX(amount, speed) scrollY(amount, speed) wave(freq, amp, speed)</p>
+    <p><b>Color</b> color(r, g, b) hue(shift) saturate(amt) contrast(amt) brightness(amt) invert(amt) posterize(bins, gamma) thresh(level, soft) luma(level, soft) colorama(amt)</p>
+    <p><b>Mix with another chain</b> add(c, amt) sub(c, amt) mult(c, amt) blend(c, amt) diff(c) layer(c) mask(c)</p>
+    <p><b>Warp with another chain</b> modulate(c, amt) modulateScale(c, amt, offset) modulateRotate(c, amt, offset)</p>
+    <p><b>Animate</b> any number can be <b>() =&gt; Math.sin(time)</b> or a list such as <b>[3, 4, 8]</b> that steps once a second. <b>mouse.x</b> and <b>mouse.y</b> run from 0 to 1. <b>src(o0)</b> is the previous frame, for feedback.</p>
+  </details>
+</div>
+<button id="show" hidden>Show code (Esc)</button>
+
+<script>
+const $ = id => document.getElementById(id);
+const canvas = $('gl'), codeEl = $('code'), statusEl = $('status');
+function say(msg, cls){ statusEl.textContent = msg; statusEl.className = cls || ''; }
+
+/* ---------- function library: [kind, defaults, GLSL body] ---------- */
+const LIB = {
+  osc:['src',[20,.1,.8],'(vec2 p,float f,float s,float o){float x=p.x+time*s; return vec4(.5+.5*sin((x-o/max(f,.001))*f), .5+.5*sin(x*f), .5+.5*sin((x+o/max(f,.001))*f), 1.);}'],
+  noise:['src',[6,.2],'(vec2 p,float s,float v){return vec4(vec3(.5+.7*gnoise(vec3((p-.5)*s,time*v))),1.);}'],
+  voronoi:['src',[5,.3,.3],'(vec2 p,float s,float v,float e){vec2 q=p*s,i=floor(q),f=fract(q);float d=8.;vec2 id=vec2(0);for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){vec2 g=vec2(x,y),h=hash3(vec3(i+g,1.)).xy*.5+.5;vec2 o=g+.5+.5*sin(time*v+6.2831*h)-f;float l=dot(o,o);if(l<d){d=l;id=h;}}return vec4(vec3((id.x+id.y)*.5*(1.-e*sqrt(d))),1.);}'],
+  shape:['src',[3,.3,.01],'(vec2 p,float n,float r,float s){vec2 q=p*2.-1.;float a=atan(q.x,q.y)+3.14159265,w=6.2831853/max(n,2.);float d=cos(floor(.5+a/w)*w-a)*length(q);return vec4(vec3(1.-smoothstep(r,r+s+.001,d)),1.);}'],
+  gradient:['src',[0],'(vec2 p,float s){return vec4(p,.5+.5*sin(time*s),1.);}'],
+  solid:['src',[0,0,0,1],'(vec2 p,float r,float g,float b,float a){return vec4(r,g,b,a);}'],
+  src:['src',[],'(vec2 p){return texture(prev,fract((p-.5)*max(res.x,res.y)/res+.5));}'],
+
+  rotate:['geo',[.5,0],'(vec2 p,float a,float s){float t=a+s*time;return mat2(cos(t),sin(t),-sin(t),cos(t))*(p-.5)+.5;}'],
+  scale:['geo',[1.5],'(vec2 p,float a){return (p-.5)/(abs(a)<.001?.001:a)+.5;}'],
+  kaleid:['geo',[4],'(vec2 p,float n){vec2 q=p-.5;float r=length(q),w=6.2831853/max(n,1.),a=mod(atan(q.y,q.x),w);a=abs(a-w*.5);return r*vec2(cos(a),sin(a))+.5;}'],
+  repeat:['geo',[3,3],'(vec2 p,float x,float y){return fract(p*vec2(x,y));}'],
+  pixelate:['geo',[20,20],'(vec2 p,float x,float y){vec2 n=max(vec2(x,y),1.);return (floor(p*n)+.5)/n;}'],
+  scrollX:['geo',[.5,0],'(vec2 p,float a,float s){p.x=fract(p.x+a+time*s);return p;}'],
+  scrollY:['geo',[.5,0],'(vec2 p,float a,float s){p.y=fract(p.y+a+time*s);return p;}'],
+/*What I added to the code*/
+  wave:['geo',[10,.05,1],'(vec2 p,float f,float a,float s){p.x+=sin(p.y*f+time*s)*a;return p;}'],
+  tint:['col',[1,.5,.5],'(vec4 c,float r,float g,float b){return vec4(c.r*r+c.g*(1.-r)*.2,c.g*g,c.b*b,c.a);}'],
+/*End of my additions*/
+  
+  color:['col',[1,1,1],'(vec4 c,float r,float g,float b){return vec4(c.rgb*vec3(r,g,b),c.a);}'],
+  hue:['col',[.4],'(vec4 c,float h){vec3 k=vec3(.57735);float a=h*6.2831853;return vec4(c.rgb*cos(a)+cross(k,c.rgb)*sin(a)+k*dot(k,c.rgb)*(1.-cos(a)),c.a);}'],
+  saturate:['col',[2],'(vec4 c,float a){return vec4(mix(vec3(dot(c.rgb,vec3(.2125,.7154,.0721))),c.rgb,a),c.a);}'],
+  contrast:['col',[1.6],'(vec4 c,float a){return vec4((c.rgb-.5)*a+.5,c.a);}'],
+  brightness:['col',[.3],'(vec4 c,float a){return vec4(c.rgb+a,c.a);}'],
+  invert:['col',[1],'(vec4 c,float a){return vec4(mix(c.rgb,1.-c.rgb,a),c.a);}'],
+  posterize:['col',[3,.6],'(vec4 c,float n,float g){n=max(n,1.);vec3 x=pow(max(c.rgb,0.),vec3(g));return vec4(pow(floor(x*n)/n,vec3(1./max(g,.001))),c.a);}'],
+  thresh:['col',[.5,.04],'(vec4 c,float t,float s){return vec4(vec3(smoothstep(t-s-.0001,t+s+.0001,dot(c.rgb,vec3(.2125,.7154,.0721)))),c.a);}'],
+  luma:['col',[.5,.1],'(vec4 c,float t,float s){float a=smoothstep(t-s-.0001,t+s+.0001,dot(c.rgb,vec3(.2125,.7154,.0721)));return vec4(c.rgb*a,a);}'],
+  colorama:['col',[.05],'(vec4 c,float a){vec3 K=vec3(1.,2./3.,1./3.);vec4 P=vec4(c.b,c.g,-1.,2./3.);float M=max(c.r,max(c.g,c.b)),m=min(c.r,min(c.g,c.b)),d=M-m;float h=d<1e-5?0.:(M==c.r?mod((c.g-c.b)/d,6.):M==c.g?(c.b-c.r)/d+2.:(c.r-c.g)/d+4.)/6.;vec3 v=fract(vec3(h,d/max(M,1e-5),M)+a);return vec4(v.z*mix(vec3(1),clamp(abs(fract(v.x+K)*6.-3.)-1.,0.,1.),v.y),c.a);}'],
+
+  add:['mix',[1],'(vec4 c,vec4 o,float a){return mix(c,c+o,a);}'],
+  sub:['mix',[1],'(vec4 c,vec4 o,float a){return mix(c,c-o,a);}'],
+  mult:['mix',[1],'(vec4 c,vec4 o,float a){return mix(c,c*o,a);}'],
+  blend:['mix',[.5],'(vec4 c,vec4 o,float a){return mix(c,o,a);}'],
+  diff:['mix',[],'(vec4 c,vec4 o){return vec4(abs(c.rgb-o.rgb),max(c.a,o.a));}'],
+  layer:['mix',[],'(vec4 c,vec4 o){return vec4(mix(c.rgb,o.rgb,o.a),clamp(c.a+o.a,0.,1.));}'],
+  mask:['mix',[],'(vec4 c,vec4 o){float a=dot(o.rgb,vec3(.2125,.7154,.0721));return vec4(c.rgb*a,c.a*a);}'],
+
+  modulate:['mod',[.1],'(vec2 p,vec4 o,float a){return p+(o.rg-.5)*a;}'],
+  modulateScale:['mod',[1,1],'(vec2 p,vec4 o,float m,float k){vec2 s=vec2(k)+m*o.rg;return (p-.5)/max(abs(s),vec2(.001))+.5;}'],
+  modulateRotate:['mod',[1,0],'(vec2 p,vec4 o,float m,float k){float t=k+o.r*m;return mat2(cos(t),sin(t),-sin(t),cos(t))*(p-.5)+.5;}']
+};
+
+/* ---------- chain objects ---------- */
+const o0 = Object.freeze({isOutput:true});
+let pending = null;
+class Chain {
+  constructor(ops){ this.ops = ops; }
+  out(){ pending = this; return this; }
+}
+function makeOp(name, args){
+  const [kind, defs] = LIB[name];
+  let other = null;
+  if (kind === 'mix' || kind === 'mod') {
+    other = args.length ? args.shift() : undefined;
+    if (other === undefined) other = kind === 'mod' ? api.noise(3) : api.osc(10);
+    if (other === o0) other = api.src(o0);
+    if (!(other instanceof Chain)) throw new Error(name + '() needs a chain as its first argument, such as ' + name + '(noise(3))');
+  }
+  if (name === 'src') { if (args.length && args[0] !== o0) throw new Error('src() only takes o0'); args = []; }
+  if (args.length > defs.length) throw new Error(name + '() takes at most ' + defs.length + ' number(s)');
+  return {name, other, args: defs.map((d,i) => args[i] === undefined ? d : args[i])};
+}
+const api = {};
+for (const [name, [kind]] of Object.entries(LIB)) {
+  if (kind === 'src') api[name] = (...a) => new Chain([makeOp(name, a)]);
+  else Chain.prototype[name] = function(...a){
+    if (this.ops.length >= 60) throw new Error('Chain is too long (60 steps max)');
+    return new Chain([...this.ops, makeOp(name, a)]);
+  };
+}
+
+/* ---------- live values ---------- */
+const mouse = {x:.5, y:.5};
+window.time = 0; window.mouse = mouse;
+addEventListener('pointermove', e => { mouse.x = e.clientX/innerWidth; mouse.y = e.clientY/innerHeight; });
+function value(v){
+  let x = v;
+  if (typeof v === 'function') x = v({time: window.time, mouse});
+  else if (Array.isArray(v)) x = value(v[Math.floor(window.time) % v.length]);
+  if (typeof x !== 'number' || !Number.isFinite(x)) throw new Error('Expected a number, got ' + String(x));
+  return x;
+}
+
+/* ---------- chain to GLSL ---------- */
+function buildShader(root){
+  const used = new Set(), fns = [], done = new Map(), params = [];
+  let calls = 0;
+  function emit(chain){
+    if (++calls > 80) throw new Error('Too many nested chains (80 max)');
+    const kids = chain.ops.map(op => op.other ? emit(op.other) : null);
+    if (done.has(chain)) return done.get(chain);
+    const uni = op => op.args.map(a => { params.push(a); return ',u' + (params.length-1); }).join('');
+    const pre = [], post = [];
+    for (let i = chain.ops.length-1; i > 0; i--) {   // geometry applies last-to-first
+      const op = chain.ops[i], kind = LIB[op.name][0];
+      used.add(op.name);
+      if (kind === 'geo') pre.push(`p=f_${op.name}(p${uni(op)});`);
+      else if (kind === 'mod') pre.push(`p=f_${op.name}(p,${kids[i]}(p)${uni(op)});`);
+      else if (kind === 'mix') { pre.push(`vec4 o${i}=${kids[i]}(p);`); post.unshift(`c=f_${op.name}(c,o${i}${uni(op)});`); }
+      else post.unshift(`c=f_${op.name}(c${uni(op)});`);
+    }
+    const first = chain.ops[0];
+    used.add(first.name);
+    const id = 'c' + fns.length;
+    fns.push(`vec4 ${id}(vec2 p){${pre.join('')}vec4 c=f_${first.name}(p${uni(first)});${post.join('')}return c;}`);
+    done.set(chain, id);
+    return id;
+  }
+  const top = emit(root);
+  const ret = {geo:'vec2', mod:'vec2', src:'vec4', col:'vec4', mix:'vec4'};
+  const source = `#version 300 es
+precision highp float;
+uniform float time; uniform vec2 res; uniform sampler2D prev;
+${params.map((_,i) => `uniform float u${i};`).join('')}
+out vec4 outColor;
+vec3 hash3(vec3 p){p=vec3(dot(p,vec3(127.1,311.7,74.7)),dot(p,vec3(269.5,183.3,246.1)),dot(p,vec3(113.5,271.9,124.6)));return -1.+2.*fract(sin(p)*43758.5453);}
+float gnoise(vec3 p){vec3 i=floor(p),f=fract(p),u=f*f*(3.-2.*f);
+#define G(x,y,z) dot(hash3(i+vec3(x,y,z)),f-vec3(x,y,z))
+return mix(mix(mix(G(0,0,0),G(1,0,0),u.x),mix(G(0,1,0),G(1,1,0),u.x),u.y),mix(mix(G(0,0,1),G(1,0,1),u.x),mix(G(0,1,1),G(1,1,1),u.x),u.y),u.z);}
+${[...used].map(n => `${ret[LIB[n][0]]} f_${n}${LIB[n][2]}`).join('\n')}
+${fns.join('\n')}
+void main(){vec2 p=(gl_FragCoord.xy-.5*res)/max(res.x,res.y)+.5;outColor=vec4(clamp(${top}(p).rgb,0.,1.),1.);}`;
+  return {source, params};
+}
+
+/* ---------- WebGL ---------- */
+const gl = canvas.getContext('webgl2', {antialias:false, alpha:false});
+function compile(source){
+  const make = (type, text) => {
+    const s = gl.createShader(type); gl.shaderSource(s, text); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error('Shader failed: ' + gl.getShaderInfoLog(s));
+    return s;
+  };
+  const program = gl.createProgram();
+  gl.attachShader(program, make(gl.VERTEX_SHADER, '#version 300 es\nvoid main(){vec2 v=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(v*2.-1.,0,1);}'));
+  gl.attachShader(program, make(gl.FRAGMENT_SHADER, source));
+  gl.linkProgram(program);
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error('Shader failed: ' + gl.getProgramInfoLog(program));
+  return program;
+}
+let buffers = [], W = 0, H = 0;
+function resize(){
+  const r = Math.min(devicePixelRatio || 1, 1.5);
+  const w = Math.max(1, Math.round(innerWidth*r)), h = Math.max(1, Math.round(innerHeight*r));
+  if (w === W && h === H) return;
+  W = canvas.width = w; H = canvas.height = h;
+  buffers.forEach(b => { gl.deleteTexture(b.tex); gl.deleteFramebuffer(b.fb); });
+  buffers = [0,1].map(() => {
+    const tex = gl.createTexture(), fb = gl.createFramebuffer();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    return {tex, fb};
+  });
+}
+
+/* ---------- evaluate: nothing changes unless every step succeeds ---------- */
+let current = null;
+function evaluate(code){
+  const names = [...Object.keys(api), 'o0'], vals = [...Object.values(api), o0];
+  pending = null;
+  let fn, isExpression = true;
+  const body = code.trim().replace(/;+$/, '');
+  try { fn = new Function(...names, 'return (\n' + body + '\n)'); }
+  catch (e) { if (!(e instanceof SyntaxError)) throw e; isExpression = false; fn = new Function(...names, code); }
+  const result = fn(...vals);
+  const chain = pending || (isExpression && result instanceof Chain ? result : null);
+  if (!chain) throw new Error('Nothing to draw. End the chain you want to see with .out()');
+  const {source, params} = buildShader(chain);
+  const last = params.map(value);               // catches bad () => values before swapping
+  const program = compile(source);
+  if (current) gl.deleteProgram(current.program);
+  const loc = n => gl.getUniformLocation(program, n);
+  current = {program, params, last, locs: params.map((_,i) => loc('u'+i)), time: loc('time'), res: loc('res')};
+}
+function run(){
+  if (!gl) return;
+  try {
+    evaluate(codeEl.value);
+    say('Running');
+    try { localStorage.setItem('chain-synth', codeEl.value); } catch (e) {}
+    if (paused) draw();
+  } catch (e) {
+    say(e.message + (current ? '\nStill showing the last version that worked.' : ''), 'bad');
+  }
+}
+
+/* ---------- render loop ---------- */
+let paused = matchMedia('(prefers-reduced-motion: reduce)').matches, before = null, front = 0;
+function draw(){
+  if (!current) return;
+  resize();
+  gl.useProgram(current.program);
+  gl.uniform1f(current.time, window.time);
+  gl.uniform2f(current.res, W, H);
+  current.params.forEach((p,i) => {
+    try { current.last[i] = value(p); }
+    catch (e) { say('While running: ' + e.message + '\nHolding the last good value.', 'bad'); }
+    gl.uniform1f(current.locs[i], current.last[i]);
+  });
+  const back = 1 - front;
+  gl.bindTexture(gl.TEXTURE_2D, buffers[front].tex);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, buffers[back].fb);
+  gl.viewport(0,0,W,H);
+  gl.drawArrays(gl.TRIANGLES,0,3);
+  gl.bindFramebuffer(gl.READ_FRAMEBUFFER, buffers[back].fb);
+  gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+  gl.blitFramebuffer(0,0,W,H,0,0,W,H,gl.COLOR_BUFFER_BIT,gl.NEAREST);
+  front = back;
+}
+function frame(now){
+  if (!paused) { if (before !== null) window.time += Math.min((now-before)/1000, .1); draw(); }
+  before = now;
+  requestAnimationFrame(frame);
+}
+
+/* ---------- UI ---------- */
+const EXAMPLES = {
+  'Kaleidoscope': 'osc(18, 0.08, 1.2)\n  .rotate(0.4, 0.1)\n  .kaleid(6)\n  .modulate(noise(3), 0.15)',
+  'Liquid cells': 'voronoi(8, 0.6, 0.4)\n  .modulate(noise(2, 0.3), 0.3)\n  .color(0.4, 0.9, 1.1)\n  .add(osc(4, 0.1, 2), 0.35)\n  .contrast(1.4)',
+  'Mouse shapes': 'shape(() => 3 + Math.floor(mouse.x * 6), 0.4, 0.2)\n  .repeat(4, 4)\n  .modulateRotate(osc(3, 0.2), () => mouse.y * 3)\n  .mult(gradient(1))',
+  'Feedback tunnel': 'src(o0)\n  .scale(1.03)\n  .rotate(0.02)\n  .hue(0.01)\n  .layer(\n    shape(4, 0.5)\n      .luma(0.5)\n      .color(1, 0.3, 0.6)\n      .rotate(0, 0.7)\n      .scrollX(() => 0.2 * Math.sin(time))\n  )',
+  'Two chains': 'const warp = noise(4, 0.25).kaleid([3, 5, 8])\n\nosc(30, 0.05, 0.9)\n  .modulateScale(warp, 0.8)\n  .diff(osc(12, -0.1).rotate(1.57))\n  .out()',
+  'Wavy': 'osc(20,.1,1)\n .wave(15,.04,2)\n .kaleid(4)'
+};
+for (const name of Object.keys(EXAMPLES)) $('examples').add(new Option(name, name));
+$('examples').onchange = e => { if (EXAMPLES[e.target.value]) { codeEl.value = EXAMPLES[e.target.value]; run(); } e.target.value = ''; };
+$('run').onclick = run;
+codeEl.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && (e.shiftKey || e.ctrlKey || e.metaKey) && !e.isComposing) { e.preventDefault(); run(); }
+});
+codeEl.addEventListener('input', () => say('Edited. Shift+Enter to run.', 'dirty'));
+function setPaused(p){ paused = p; $('pause').textContent = p ? 'Play' : 'Pause'; }
+$('pause').onclick = () => setPaused(!paused);
+function toggle(){ const hide = !$('panel').hidden; $('panel').hidden = hide; $('show').hidden = !hide; (hide ? $('show') : codeEl).focus(); }
+$('hide').onclick = $('show').onclick = toggle;
+addEventListener('keydown', e => { if (e.key === 'Escape') toggle(); });
+canvas.addEventListener('webglcontextlost', () => say('The graphics context was lost. Reload the page.', 'bad'));
+addEventListener('resize', () => { if (paused) draw(); });
+
+let saved = null;
+try { saved = localStorage.getItem('chain-synth'); } catch (e) {}
+codeEl.value = saved || EXAMPLES.Kaleidoscope;
+setPaused(paused);
+if (!gl) say('This browser cannot start WebGL2.', 'bad');
+else {
+  run();
+  if (!current) { const mine = codeEl.value; codeEl.value = EXAMPLES.Kaleidoscope; run(); codeEl.value = mine; }
+  if (paused) draw();
+  requestAnimationFrame(frame);
+}
+</script>
